@@ -38,6 +38,9 @@ class FakeMeta:
         return {"views": 600, "reach": 500, "likes": 30, "comments": 4,
                 "shares": 6, "saved": 10, "reels_skip_rate": 0.3}
 
+    def account(self):
+        return {"username": "akeemreps", "account_type": "BUSINESS", "followers_count": 4000}
+
 
 def make_item(status="queued", scheduled=None):
     return {"id": "test-1", "title": "Hook A", "drive_file_id": "drive-1",
@@ -77,6 +80,13 @@ class PosterTest(unittest.TestCase):
         with patch.dict(os.environ, {"POSTING_ENABLED": "false"}):
             with self.assertRaisesRegex(RuntimeError, "disabled"):
                 poster.run(self.queue, self.fake, self.download, lambda: NOW)
+
+    def test_wrong_instagram_account_is_blocked(self):
+        poster.save_queue([make_item()], self.queue)
+        with patch.object(self.fake, "account", return_value={"username": "different_account"}):
+            with self.assertRaisesRegex(RuntimeError, "account mismatch"):
+                poster.run(self.queue, self.fake, self.download, lambda: NOW)
+        self.assertFalse(self.fake.created)
 
     def test_uncertain_publish_is_never_retried(self):
         self.fake.publish_fails = True

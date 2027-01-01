@@ -1,0 +1,52 @@
+# Trial Reel posting machine
+
+This project queues finished videos from Google Drive, publishes them as Instagram **Trial Reels**, checks insights, and produces a review report. Graduation is set to `MANUAL`: you choose which trial to share with everyone in Instagram. It never automatically publishes to your main feed.
+
+## What runs
+
+- `poster.py enqueue` adds a Drive video ID, caption, and exact posting time to a **private queue file in Google Drive**.
+- GitHub Actions checks the queue every 15 minutes. Scheduled runs can be delayed by GitHub, so this is not a precise-to-the-minute scheduler.
+- One due video per run is downloaded privately from Google Drive and uploaded to Meta through its resumable upload endpoint. The Drive file does not need a public URL.
+- After 24 hours, the job requests Reel insights. After 48 hours, it writes a review recommendation to a **private report file in Google Drive**. Metrics can lag by up to 48 hours, so the report is refreshed daily for up to seven days.
+- After five measured trials, the audit compares interaction rate with your own median. Before that it asks for human review. It never graduates a Reel automatically.
+
+This project came from the AkeemFinds production work. Its existing `finished-reels` Drive folder contains four completed MP4s. The separate `AkeemFinds Trial Poster State` folder holds the private queue and report. The public GitHub repo contains code only, never unpublished captions or queue state. The original `auto_post.py`, `posts.csv`, and `metadata.json` from the third-party repository are not part of this deployment.
+
+## Connect the accounts
+
+1. Use **@akeemreps** as a public professional account with Trial Reel access. Meta currently requires at least 200 followers for professional accounts and recommendation eligibility. The stated ~4,000 followers meets the count, but account eligibility and API permissions still need to be checked.
+2. Create or use a Meta app with Instagram API access through Facebook Login and grant `instagram_basic`, `instagram_content_publish`, `instagram_manage_insights`, and `pages_read_engagement` as appropriate. Connect the Instagram professional account to its Facebook Page. Obtain its Instagram user ID and a valid access token. Trial publishing and insights must be verified with a real test on your account.
+3. Create or use a Google Cloud service account with Drive API access. Share the existing `finished-reels` Drive folder with that service account as Viewer. Share the private queue and report files with it as Editor. Use the **file ID** of each finished video, not its filename.
+4. Put this code and `.github/workflows/automation.yml` in `pixelfix144/aleemfinds`. In **Settings → Secrets and variables → Actions**, add these repository **secrets**:
+
+   | Secret | Value |
+   | --- | --- |
+   | `INSTAGRAM_USER_ID` | Instagram professional account ID |
+   | `ACCESS_TOKEN` | Meta access token |
+   | `GOOGLE_DRIVE_CREDENTIALS_BASE64` | Base64 of the service account JSON |
+   | `QUEUE_DRIVE_FILE_ID` | ID of the private Google Drive `queue.json` |
+   | `REPORT_DRIVE_FILE_ID` | ID of the private Google Drive `trial_review.md` |
+
+   On PowerShell, encode without printing the credentials: `[Convert]::ToBase64String([IO.File]::ReadAllBytes('credentials.json'))`. Paste the result into the GitHub secret, then remove any local copy you do not need.
+5. Keep the repository variable `POSTING_ENABLED` unset until you have inspected the private queue, account settings, and a read-only connection check. Set it to `true` to enable live posting. The workflow is skipped otherwise.
+
+Run `python poster.py doctor` with the secrets supplied as local environment variables to check Instagram account access and Google Drive API access without posting. This does not prove Trial Reel publishing permission; verify that with one approved test Reel.
+
+## Queue a Reel
+
+Use a timestamp with an explicit timezone. For example:
+
+```powershell
+python poster.py enqueue --title "Travel iron hook A" --drive-file-id "YOUR_DRIVE_FILE_ID" --caption "Your caption here" --at "2027-01-05T15:00:00-05:00" --duration-seconds 25
+```
+
+Set `QUEUE_DRIVE_FILE_ID` and `GOOGLE_DRIVE_CREDENTIALS_BASE64` in your local environment before enqueueing. The command updates the private Drive queue; do not commit the local queue. The scheduled workflow will pick up the item when due. The report is stored in the private Drive state folder.
+
+If a run stops while publishing, the job will **not** retry automatically because that could make a duplicate post. Check Instagram first. If it was published, record the verified media ID with `python poster.py reconcile --id QUEUE_ID --media-id INSTAGRAM_MEDIA_ID`; if it was not, inspect the failed run before manually resetting the item.
+
+## Review and iterate
+
+Read the report after 48 hours. A high early skip rate suggests testing a clearer first three seconds; weak interaction compared with your own trials suggests revising the payoff or call to action. Treat these as prompts to inspect the Reel, not as a promise of performance. To test a revision, export a distinct cut, upload it to Drive, and enqueue its new file ID. To graduate a winner, use **View insights → Share to everyone** in the Instagram app.
+
+Meta documentation: [Content Publishing](https://developers.facebook.com/documentation/instagram-platform/content-publishing), [Media Insights](https://developers.facebook.com/documentation/instagram-platform/reference/instagram-media/insights), [Trial Reels eligibility and graduation](https://www.facebook.com/help/instagram/1013292530224018/).
+

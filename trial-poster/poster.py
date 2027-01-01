@@ -321,6 +321,10 @@ def run(queue_path=QUEUE, meta=None, downloader=download_drive, clock=now_utc):
     require_live()
     items = load_queue(queue_path)
     meta = meta or MetaClient()
+    expected = os.getenv("EXPECTED_INSTAGRAM_USERNAME", "akeemreps").lstrip("@").lower()
+    actual = meta.account().get("username", "").lower()
+    if actual != expected:
+        raise RuntimeError(f"Instagram account mismatch: expected @{expected}, got @{actual or 'unknown'}")
     for item in items:
         if item["status"] in ("trial", "review_ready"):
             try:

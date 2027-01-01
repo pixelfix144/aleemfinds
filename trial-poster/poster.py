@@ -216,6 +216,11 @@ def check_drive():
                                      fields="capabilities(canEdit)").execute()
         if not editor.get("capabilities", {}).get("canEdit"):
             raise RuntimeError("Service account cannot edit the private Drive queue")
+    if os.getenv("REPORT_DRIVE_FILE_ID"):
+        report_file = service.files().get(fileId=os.environ["REPORT_DRIVE_FILE_ID"],
+                                          fields="capabilities(canEdit)").execute()
+        if not report_file.get("capabilities", {}).get("canEdit"):
+            raise RuntimeError("Service account cannot edit the private Drive report")
     return project_id or "authenticated"
 
 
@@ -403,6 +408,9 @@ def main():
         account = MetaClient().account()
         if account.get("username", "").lower() != "akeemreps":
             raise RuntimeError("Instagram account does not match @akeemreps")
+        limit = MetaClient()._request("GET", f"{MetaClient().base}/{os.environ['INSTAGRAM_USER_ID']}/content_publishing_limit")
+        if "data" not in limit:
+            raise RuntimeError("Meta did not return publishing limit data")
         email = check_drive()
         print(f"Instagram: @{account.get('username', 'unknown')} ("
               f"{account.get('followers_count', 'unknown')} followers)")

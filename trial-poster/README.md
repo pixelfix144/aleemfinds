@@ -17,21 +17,20 @@ This project came from the AkeemFinds production work. Its existing `finished-re
 
 1. Use **@akeemreps** as a public professional account with Trial Reel access. Meta currently requires at least 200 followers for professional accounts and recommendation eligibility. The stated ~4,000 followers meets the count, but account eligibility and API permissions still need to be checked.
 2. The existing **Akeem Finds** Meta app has a Unified Login configuration with `instagram_basic`, `instagram_content_publish`, and `instagram_manage_insights`. Sign in as **@akeemreps** and accept its pending Instagram Tester invitation in **Settings → App website permissions → Tester Invites**. The browser currently signs in as @akeemkun, which cannot accept an invitation for @akeemreps. Then generate a 60-day token for @akeemreps in the app's **API setup with Unified login** page. Obtain the Instagram user ID from that authenticated connection. Trial publishing and insights still need a real account test.
-3. Create or use a Google Cloud service account with Drive API access. Share the existing `finished-reels` Drive folder with that service account as Viewer. Share the private queue and report files with it as Editor. Use the **file ID** of each finished video, not its filename.
+3. The Google Cloud project `project-de797d2c-d239-47fa-814` has the Drive API enabled and service account `akeem-trial-poster@project-de797d2c-d239-47fa-814.iam.gserviceaccount.com`. GitHub Actions uses Workload Identity Federation rather than a JSON key. Share the existing `finished-reels` Drive folder with that account as Viewer and the private queue and report files as Editor. Use the **file ID** of each finished video, not its filename.
 4. This code is proposed in the `codex/trial-reel-machine` branch of `pixelfix144/aleemfinds`, with the workflow at `.github/workflows/trial-reels.yml`. In **Settings → Secrets and variables → Actions**, add these repository **secrets**:
 
    | Secret | Value |
    | --- | --- |
    | `INSTAGRAM_USER_ID` | Instagram professional account ID |
    | `ACCESS_TOKEN` | Meta access token |
-   | `GOOGLE_DRIVE_CREDENTIALS_BASE64` | Base64 of the service account JSON |
    | `QUEUE_DRIVE_FILE_ID` | ID of the private Google Drive `queue.json` |
    | `REPORT_DRIVE_FILE_ID` | ID of the private Google Drive `trial_review.md` |
 
-   On PowerShell, encode without printing the credentials: `[Convert]::ToBase64String([IO.File]::ReadAllBytes('credentials.json'))`. Paste the result into the GitHub secret, then remove any local copy you do not need.
+   Add repository variable `WIF_PROVIDER` with the full Workload Identity Provider resource name. The workflow requests GitHub OIDC tokens for this repository and impersonates the service account; no Google key is stored in GitHub.
 5. Keep the repository variable `POSTING_ENABLED` unset until you have inspected the private queue, account settings, and a read-only connection check. Set it to `true` to enable live posting. The workflow is skipped otherwise.
 
-Run `python poster.py doctor` with the secrets supplied as local environment variables to check Instagram account access and Google Drive API access without posting. This does not prove Trial Reel publishing permission; verify that with one approved test Reel.
+Run `python poster.py doctor` with `INSTAGRAM_USER_ID` and `ACCESS_TOKEN` supplied locally and Google Application Default Credentials configured to check account and Drive API access without posting. This does not prove Trial Reel publishing permission; verify that with one approved test Reel.
 
 ## Queue a Reel
 
@@ -41,7 +40,7 @@ Use a timestamp with an explicit timezone. For example:
 python poster.py enqueue --title "Travel iron hook A" --drive-file-id "YOUR_DRIVE_FILE_ID" --caption "Your caption here" --at "2027-01-05T15:00:00-05:00" --duration-seconds 25
 ```
 
-Set `QUEUE_DRIVE_FILE_ID` and `GOOGLE_DRIVE_CREDENTIALS_BASE64` in your local environment before enqueueing. The command updates the private Drive queue; do not commit the local queue. The scheduled workflow will pick up the item when due. The report is stored in the private Drive state folder.
+Set `QUEUE_DRIVE_FILE_ID` and Google Application Default Credentials locally before enqueueing. The command updates the private Drive queue; do not commit the local queue. The scheduled workflow will pick up the item when due. The report is stored in the private Drive state folder.
 
 If a run stops while publishing, the job will **not** retry automatically because that could make a duplicate post. Check Instagram first. If it was published, record the verified media ID with `python poster.py reconcile --id QUEUE_ID --media-id INSTAGRAM_MEDIA_ID`; if it was not, inspect the failed run before manually resetting the item.
 

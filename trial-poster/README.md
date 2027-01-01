@@ -16,9 +16,9 @@ This project came from the AkeemFinds production work. Its existing `finished-re
 ## Connect the accounts
 
 1. Use **@akeemreps** as a public professional account with Trial Reel access. Meta currently requires at least 200 followers for professional accounts and recommendation eligibility. The stated ~4,000 followers meets the count, but account eligibility and API permissions still need to be checked.
-2. Create or use a Meta app with Instagram API access through Facebook Login and grant `instagram_basic`, `instagram_content_publish`, `instagram_manage_insights`, and `pages_read_engagement` as appropriate. Connect the Instagram professional account to its Facebook Page. Obtain its Instagram user ID and a valid access token. Trial publishing and insights must be verified with a real test on your account.
+2. The existing **Akeem Finds** Meta app has a Unified Login configuration with `instagram_basic`, `instagram_content_publish`, and `instagram_manage_insights`. Sign in as **@akeemreps** and accept its pending Instagram Tester invitation in **Settings → App website permissions → Tester Invites**. The browser currently signs in as @akeemkun, which cannot accept an invitation for @akeemreps. Then generate a 60-day token for @akeemreps in the app's **API setup with Unified login** page. Obtain the Instagram user ID from that authenticated connection. Trial publishing and insights still need a real account test.
 3. Create or use a Google Cloud service account with Drive API access. Share the existing `finished-reels` Drive folder with that service account as Viewer. Share the private queue and report files with it as Editor. Use the **file ID** of each finished video, not its filename.
-4. Put this code and `.github/workflows/automation.yml` in `pixelfix144/aleemfinds`. In **Settings → Secrets and variables → Actions**, add these repository **secrets**:
+4. This code is proposed in the `codex/trial-reel-machine` branch of `pixelfix144/aleemfinds`, with the workflow at `.github/workflows/trial-reels.yml`. In **Settings → Secrets and variables → Actions**, add these repository **secrets**:
 
    | Secret | Value |
    | --- | --- |

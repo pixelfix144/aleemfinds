@@ -1,0 +1,437 @@
+"""Queue, publish, and review Instagram Trial Reels from Google Drive."""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import io
+import json
+import os
+import statistics
+import tempfile
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import requests
+
+
+ROOT = Path(__file__).resolve().parent
+QUEUE = ROOT / "queue.json"
+REPORT = ROOT / "reports" / "trial_review.md"
+CORE_METRICS = ("views", "reach", "likes", "comments", "shares", "saved")
+OPTIONAL_METRICS = ("ig_reels_avg_watch_time", "reels_skip_rate")
+API_VERSION = os.getenv("META_API_VERSION", "v27.0")
+
+
+def now_utc():
+    return datetime.now(timezone.utc)
+
+
+def iso(value):
+    return value.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def parse_time(value):
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        raise ValueError("Use a timezone offset, for example 2027-01-05T15:00:00-05:00")
+    return parsed.astimezone(timezone.utc)
+
+
+def load_queue(path=QUEUE):
+    if isinstance(path, DriveQueueStore):
+        return path.load()
+    if not path.exists():
+        return []
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, list):
+        raise ValueError("queue.json must contain a JSON list")
+    return data
+
+
+def save_queue(items, path=QUEUE):
+    if isinstance(path, DriveQueueStore):
+        path.save(items)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent,
+                                     suffix=".tmp", delete=False) as handle:
+        json.dump(items, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
+        temp_path = Path(handle.name)
+    temp_path.replace(path)
+
+
+def require_live():
+    if os.getenv("POSTING_ENABLED", "").lower() != "true":
+        raise RuntimeError("Posting is disabled. Set POSTING_ENABLED=true after checking the queue.")
+    for key in ("INSTAGRAM_USER_ID", "ACCESS_TOKEN", "GOOGLE_DRIVE_CREDENTIALS_BASE64"):
+        if not os.getenv(key):
+            raise RuntimeError(f"Missing {key}")
+    if os.getenv("GITHUB_ACTIONS") == "true" and not os.getenv("QUEUE_DRIVE_FILE_ID"):
+        raise RuntimeError("Missing private QUEUE_DRIVE_FILE_ID")
+    if os.getenv("GITHUB_ACTIONS") == "true" and not os.getenv("REPORT_DRIVE_FILE_ID"):
+        raise RuntimeError("Missing private REPORT_DRIVE_FILE_ID")
+
+
+class DriveQueueStore:
+    """Keep unpublished plans and publish checkpoints out of a public GitHub repo."""
+
+    def __init__(self, file_id):
+        from google.oauth2 import service_account
+        from googleapiclient.discovery import build
+
+        raw = base64.b64decode(os.environ["GOOGLE_DRIVE_CREDENTIALS_BASE64"], validate=True)
+        info = json.loads(raw)
+        credentials = service_account.Credentials.from_service_account_info(
+            info, scopes=["https://www.googleapis.com/auth/drive"])
+        self.service = build("drive", "v3", credentials=credentials, cache_discovery=False)
+        self.file_id = file_id
+
+    def load(self):
+        data = self.service.files().get_media(fileId=self.file_id).execute()
+        items = json.loads(data)
+        if not isinstance(items, list):
+            raise ValueError("Private queue must contain a JSON list")
+        return items
+
+    def save(self, items):
+        payload = json.dumps(items, ensure_ascii=False, indent=2).encode("utf-8") + b"\n"
+        self.write_bytes(payload, "application/json")
+
+    def write_bytes(self, payload, mimetype):
+        from googleapiclient.http import MediaIoBaseUpload
+
+        media = MediaIoBaseUpload(io.BytesIO(payload), mimetype=mimetype, resumable=False)
+        self.service.files().update(fileId=self.file_id, media_body=media).execute()
+
+
+def queue_target():
+    file_id = os.getenv("QUEUE_DRIVE_FILE_ID")
+    if os.getenv("GITHUB_ACTIONS") == "true" and not file_id:
+        raise RuntimeError("Missing private QUEUE_DRIVE_FILE_ID")
+    return DriveQueueStore(file_id) if file_id else QUEUE
+
+
+class MetaClient:
+    def __init__(self, user_id=None, token=None, session=None):
+        self.user_id = user_id or os.environ["INSTAGRAM_USER_ID"]
+        self.token = token or os.environ["ACCESS_TOKEN"]
+        self.session = session or requests.Session()
+        self.base = f"https://graph.facebook.com/{API_VERSION}"
+
+    def _request(self, method, url, **kwargs):
+        headers = {"Authorization": f"Bearer {self.token}"}
+        headers.update(kwargs.pop("headers", {}))
+        response = self.session.request(method, url, headers=headers, timeout=(20, 120), **kwargs)
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise RuntimeError(f"Meta returned HTTP {response.status_code} without JSON") from exc
+        if not response.ok or "error" in data:
+            error = data.get("error", {})
+            raise RuntimeError(f"Meta HTTP {response.status_code}: {error.get('message', 'request failed')}"
+                               f" (code {error.get('code', 'unknown')})")
+        return data
+
+    def create_trial_container(self, caption):
+        return self._request("POST", f"{self.base}/{self.user_id}/media", data={
+            "media_type": "REELS", "upload_type": "resumable", "caption": caption,
+            "trial_params": json.dumps({"graduation_strategy": "MANUAL"}),
+        })["id"]
+
+    def upload(self, container_id, video_path):
+        size = video_path.stat().st_size
+        if not 0 < size <= 300_000_000:
+            raise ValueError("Reel must be nonempty and at most 300 MB")
+        url = f"https://rupload.facebook.com/ig-api-upload/{API_VERSION}/{container_id}"
+        with video_path.open("rb") as video:
+            response = self.session.post(url, headers={
+                "Authorization": f"OAuth {self.token}", "offset": "0", "file_size": str(size)
+            }, data=video, timeout=(20, 600))
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise RuntimeError(f"Upload returned HTTP {response.status_code} without JSON") from exc
+        if not response.ok or data.get("success") is not True:
+            raise RuntimeError(f"Meta upload failed (HTTP {response.status_code})")
+
+    def container_status(self, container_id):
+        return self._request("GET", f"{self.base}/{container_id}",
+                             params={"fields": "status_code"})["status_code"]
+
+    def publish(self, container_id):
+        return self._request("POST", f"{self.base}/{self.user_id}/media_publish",
+                             data={"creation_id": container_id})["id"]
+
+    def insights(self, media_id):
+        result = {}
+        for metric_list in (CORE_METRICS, *( (metric,) for metric in OPTIONAL_METRICS )):
+            try:
+                data = self._request("GET", f"{self.base}/{media_id}/insights",
+                                     params={"metric": ",".join(metric_list), "period": "lifetime"})
+            except RuntimeError:
+                if metric_list == CORE_METRICS:
+                    raise
+                continue  # Optional metrics can be unavailable for a given Reel.
+            for row in data.get("data", []):
+                values = row.get("values", [])
+                if values:
+                    result[row["name"]] = values[-1].get("value")
+                elif "total_value" in row:
+                    result[row["name"]] = row["total_value"].get("value")
+        return result
+
+    def account(self):
+        return self._request("GET", f"{self.base}/{self.user_id}",
+                             params={"fields": "username,account_type,followers_count"})
+
+
+def download_drive(file_id, destination):
+    from google.oauth2 import service_account
+    from googleapiclient.discovery import build
+    from googleapiclient.http import MediaIoBaseDownload
+
+    raw = base64.b64decode(os.environ["GOOGLE_DRIVE_CREDENTIALS_BASE64"], validate=True)
+    info = json.loads(raw)
+    credentials = service_account.Credentials.from_service_account_info(
+        info, scopes=["https://www.googleapis.com/auth/drive.readonly"])
+    service = build("drive", "v3", credentials=credentials, cache_discovery=False)
+    metadata = service.files().get(fileId=file_id, fields="id,name,mimeType,size").execute()
+    if metadata.get("mimeType") not in ("video/mp4", "video/quicktime"):
+        raise ValueError("Drive file must be an MP4 or MOV video")
+    if int(metadata.get("size", 0)) > 300_000_000:
+        raise ValueError("Drive video exceeds Meta's 300 MB Reel limit")
+    request = service.files().get_media(fileId=file_id)
+    with destination.open("wb") as output:
+        downloader = MediaIoBaseDownload(output, request)
+        done = False
+        while not done:
+            _, done = downloader.next_chunk()
+
+
+def check_drive():
+    from google.oauth2 import service_account
+    from googleapiclient.discovery import build
+
+    info = json.loads(base64.b64decode(os.environ["GOOGLE_DRIVE_CREDENTIALS_BASE64"], validate=True))
+    credentials = service_account.Credentials.from_service_account_info(
+        info, scopes=["https://www.googleapis.com/auth/drive"])
+    service = build("drive", "v3", credentials=credentials, cache_discovery=False)
+    service.files().list(pageSize=1, fields="files(id)").execute()
+    if os.getenv("QUEUE_DRIVE_FILE_ID"):
+        editor = service.files().get(fileId=os.environ["QUEUE_DRIVE_FILE_ID"],
+                                     fields="capabilities(canEdit)").execute()
+        if not editor.get("capabilities", {}).get("canEdit"):
+            raise RuntimeError("Service account cannot edit the private Drive queue")
+    return info.get("client_email", "unknown")
+
+
+def make_audit(item, peers):
+    metrics = item.get("metrics", {})
+    views = metrics.get("views")
+    reach = metrics.get("reach")
+    if not isinstance(views, (int, float)) or not isinstance(reach, (int, float)) or reach <= 0:
+        return "insufficient_data", ["Views or reach is unavailable; check Instagram insights in the app."]
+    interactions = sum(metrics.get(key) or 0 for key in ("likes", "comments", "shares", "saved"))
+    rate = interactions / reach
+    notes = [f"{views:,} views; {reach:,} reached; {rate:.1%} interactions per reached account."]
+    skip = metrics.get("reels_skip_rate")
+    if isinstance(skip, (int, float)):
+        notes.append(f"First-three-second skip rate: {skip:.1%}." if skip <= 1 else
+                     f"First-three-second skip rate: {skip:.1f}%.")
+    watch = metrics.get("ig_reels_avg_watch_time")
+    if isinstance(watch, (int, float)):
+        notes.append(f"Average watch time: {watch / 1000:.1f} seconds.")
+        if item.get("duration_seconds") and watch / 1000 < item["duration_seconds"] * 0.35:
+            notes.append("Average watch time is under 35% of the video's length; try a faster opening or shorter cut.")
+    if isinstance(skip, (int, float)) and (skip > 0.5 if skip <= 1 else skip > 50):
+        notes.append("More than half of initial views skip in the first three seconds; test a clearer opening shot or first line.")
+    peer_rates = []
+    for peer in peers:
+        if peer["id"] == item["id"]:
+            continue
+        m = peer.get("metrics", {})
+        if isinstance(m.get("reach"), (int, float)) and m["reach"] > 0:
+            peer_rates.append(sum(m.get(k) or 0 for k in ("likes", "comments", "shares", "saved")) / m["reach"])
+    if len(peer_rates) >= 5:
+        median = statistics.median(peer_rates)
+        notes.append(f"Your trial median: {median:.1%} interactions per reached account.")
+        if rate < median:
+            notes.append("Consider revising the opening or payoff and testing a distinct new cut.")
+            return "revise_and_retest", notes
+        notes.append("This beats your trial median; review it in Instagram for sharing to everyone.")
+        return "review_for_feed", notes
+    notes.append("Fewer than five comparable trials exist, so there is no reliable account baseline yet.")
+    return "needs_human_review", notes
+
+
+def advance_publish(item, items, meta, queue_path=QUEUE, downloader=download_drive, clock=now_utc):
+    state = item["status"]
+    if state in ("queued", "container_created"):
+        with tempfile.TemporaryDirectory(prefix="trial-reel-") as directory:
+            video = Path(directory) / "reel.mp4"
+            downloader(item["drive_file_id"], video)
+            if state == "queued":
+                item["container_id"] = meta.create_trial_container(item["caption"])
+                item["status"] = "container_created"
+                save_queue(items, queue_path)
+            meta.upload(item["container_id"], video)
+            item["status"] = "processing"
+            save_queue(items, queue_path)
+    if item["status"] == "processing":
+        for _ in range(20):
+            status = meta.container_status(item["container_id"])
+            if status == "FINISHED":
+                break
+            if status in ("ERROR", "EXPIRED"):
+                item["status"] = "failed"
+                item["error"] = f"Meta container status: {status}"
+                save_queue(items, queue_path)
+                return
+            time.sleep(15)
+        else:
+            return  # Keep processing; the next scheduled run will poll again.
+        item["status"] = "publishing"
+        save_queue(items, queue_path)
+        item["media_id"] = meta.publish(item["container_id"])
+        item["published_at"] = iso(clock())
+        item["status"] = "trial"
+        save_queue(items, queue_path)
+
+
+def collect_insights(item, items, meta, queue_path=QUEUE, clock=now_utc, review_hours=48):
+    published = parse_time(item["published_at"])
+    if clock() < published + timedelta(hours=24) or clock() > published + timedelta(days=7):
+        return
+    last = item.get("last_checked_at")
+    if last and clock() < parse_time(last) + timedelta(hours=24):
+        return
+    item["metrics"] = meta.insights(item["media_id"])
+    item["last_checked_at"] = iso(clock())
+    if clock() >= published + timedelta(hours=review_hours):
+        item["recommendation"], item["audit"] = make_audit(item, items)
+        item["status"] = "review_ready"
+    save_queue(items, queue_path)
+
+
+def run(queue_path=QUEUE, meta=None, downloader=download_drive, clock=now_utc):
+    require_live()
+    items = load_queue(queue_path)
+    meta = meta or MetaClient()
+    for item in items:
+        if item["status"] in ("trial", "review_ready"):
+            try:
+                collect_insights(item, items, meta, queue_path, clock)
+                if item.pop("last_insights_error", None):
+                    save_queue(items, queue_path)
+            except RuntimeError as exc:
+                item["last_insights_error"] = str(exc)
+                save_queue(items, queue_path)
+                print(f"{item['id']}: insights unavailable; will retry later.")
+    uncertain = next((i for i in items if i["status"] == "publishing"), None)
+    if uncertain:
+        print(f"{uncertain['id']}: publishing outcome needs manual reconciliation; no new post started.")
+        return items
+    active = next((i for i in items if i["status"] in ("container_created", "processing")), None)
+    if active is None:
+        active = next((i for i in items if i["status"] == "queued"
+                       and parse_time(i["scheduled_at"]) <= clock()), None)
+    if active:
+        advance_publish(active, items, meta, queue_path, downloader, clock)
+        print(f"{active['id']}: {active['status']}")
+    else:
+        print("No due trial reels. Publishing states require manual reconciliation.")
+    return items
+
+
+def report(items, path=REPORT):
+    lines = ["# Trial Reel review", "",
+             "Trial Reels stay off your main feed until you share them in Instagram.", ""]
+    for item in items:
+        lines.extend([f"## {item['title']} ({item['status']})", "",
+                      f"- ID: `{item['id']}`", f"- Scheduled: {item['scheduled_at']}"])
+        if item.get("published_at"):
+            lines.append(f"- Published as trial: {item['published_at']}")
+        if item.get("media_id"):
+            lines.append(f"- Instagram media ID: `{item['media_id']}`")
+        if item.get("metrics"):
+            lines.append("- Metrics: " + ", ".join(f"{k}={v}" for k, v in item["metrics"].items()))
+        if item.get("recommendation"):
+            lines.append(f"- Recommendation: **{item['recommendation']}**")
+        if item.get("last_insights_error"):
+            lines.append(f"- Insights error: {item['last_insights_error']}")
+        for note in item.get("audit", []):
+            lines.append(f"- {note}")
+        if item["status"] == "publishing":
+            lines.append("- Action: verify the post in Instagram before reconciling; automatic retry is blocked to prevent duplicates.")
+        lines.append("")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    add = sub.add_parser("enqueue", help="Queue a Google Drive video as a manual-graduation Trial Reel")
+    add.add_argument("--title", required=True)
+    add.add_argument("--drive-file-id", required=True)
+    add.add_argument("--caption", required=True)
+    add.add_argument("--at", required=True, help="ISO 8601 date and time with timezone")
+    add.add_argument("--duration-seconds", type=float, help="Video duration for watch-time review")
+    sub.add_parser("run", help="Publish one due trial and refresh available insights")
+    sub.add_parser("report", help="Regenerate the review report")
+    sub.add_parser("doctor", help="Read-only check of Instagram account and required configuration")
+    reconcile = sub.add_parser("reconcile", help="Record a verified Instagram media ID after an interrupted publish")
+    reconcile.add_argument("--id", required=True)
+    reconcile.add_argument("--media-id", required=True)
+    args = parser.parse_args()
+    if args.command in ("enqueue", "reconcile") and not os.getenv("QUEUE_DRIVE_FILE_ID"):
+        parser.error("Set QUEUE_DRIVE_FILE_ID to update the private Drive queue")
+    target = queue_target()
+    items = load_queue(target)
+    if args.command == "enqueue":
+        if not args.title.strip() or not args.caption.strip() or not args.drive_file_id.strip():
+            parser.error("Title, caption, and Drive file ID must be nonempty")
+        if args.duration_seconds is not None and args.duration_seconds <= 0:
+            parser.error("Duration must be positive")
+        item = {"id": str(uuid.uuid4()), "title": args.title.strip(),
+                "drive_file_id": args.drive_file_id.strip(), "caption": args.caption.strip(),
+                "scheduled_at": iso(parse_time(args.at)), "status": "queued"}
+        if args.duration_seconds is not None:
+            item["duration_seconds"] = args.duration_seconds
+        items.append(item)
+        save_queue(items, target)
+        print(f"Queued {item['id']} for {item['scheduled_at']}")
+    elif args.command == "run":
+        items = run(queue_path=target)
+    elif args.command == "doctor":
+        for key in ("INSTAGRAM_USER_ID", "ACCESS_TOKEN", "GOOGLE_DRIVE_CREDENTIALS_BASE64"):
+            if not os.getenv(key):
+                parser.error(f"Missing {key}")
+        account = MetaClient().account()
+        email = check_drive()
+        print(f"Instagram: @{account.get('username', 'unknown')} ({account.get('account_type', 'unknown')}, "
+              f"{account.get('followers_count', 'unknown')} followers)")
+        print(f"Google Drive service account: {email}")
+        print("Read-only connection check passed. Trial publishing and insights are still unverified.")
+    elif args.command == "reconcile":
+        item = next((x for x in items if x["id"] == args.id), None)
+        if not item or item["status"] != "publishing":
+            parser.error("ID must identify a publishing item")
+        item["media_id"] = args.media_id
+        item["published_at"] = iso(now_utc())
+        item["status"] = "trial"
+        save_queue(items, target)
+    if args.command != "doctor":
+        report(items)
+        if os.getenv("REPORT_DRIVE_FILE_ID"):
+            DriveQueueStore(os.environ["REPORT_DRIVE_FILE_ID"]).write_bytes(
+                REPORT.read_bytes(), "text/markdown")
+
+
+if __name__ == "__main__":
+    main()
+

@@ -7,6 +7,7 @@ This project queues finished videos from Google Drive, publishes them as Instagr
 - `poster.py enqueue` adds a Drive video ID, caption, and exact posting time to a **private queue file in Google Drive**.
 - GitHub Actions checks the queue every 15 minutes. Scheduled runs can be delayed by GitHub, so this is not a precise-to-the-minute scheduler.
 - One due video per run is downloaded privately from Google Drive and uploaded to Meta through its resumable upload endpoint. The Drive file does not need a public URL.
+- Before each run, the workflow checks that its token resolves to **@akeemreps**. It stops if the connected Instagram account differs.
 - After 24 hours, the job requests Reel insights. After 48 hours, it writes a review recommendation to a **private report file in Google Drive**. Metrics can lag by up to 48 hours, so the report is refreshed daily for up to seven days.
 - After five measured trials, the audit compares interaction rate with your own median. Before that it asks for human review. It never graduates a Reel automatically.
 

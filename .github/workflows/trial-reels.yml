@@ -4,6 +4,12 @@ on:
   schedule:
     - cron: '*/15 * * * *'
   workflow_dispatch:
+    inputs:
+      process_queue:
+        description: 'Process due queue items and refresh the review report'
+        type: boolean
+        default: false
+        required: false
 
 permissions:
   contents: read
@@ -37,7 +43,7 @@ jobs:
         run: python trial-poster/poster.py doctor
 
   post_and_review:
-    if: github.event_name == 'schedule' && vars.POSTING_ENABLED == 'true'
+    if: vars.POSTING_ENABLED == 'true' && (github.event_name == 'schedule' || inputs.process_queue == true)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

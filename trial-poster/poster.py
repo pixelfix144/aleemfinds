@@ -181,7 +181,7 @@ class MetaClient:
 
     def account(self):
         return self._request("GET", f"{self.base}/{self.user_id}",
-                             params={"fields": "username,account_type,followers_count"})
+                             params={"fields": "username,followers_count"})
 
 
 def download_drive(file_id, destination):
@@ -401,8 +401,10 @@ def main():
             if not os.getenv(key):
                 parser.error(f"Missing {key}")
         account = MetaClient().account()
+        if account.get("username", "").lower() != "akeemreps":
+            raise RuntimeError("Instagram account does not match @akeemreps")
         email = check_drive()
-        print(f"Instagram: @{account.get('username', 'unknown')} ({account.get('account_type', 'unknown')}, "
+        print(f"Instagram: @{account.get('username', 'unknown')} ("
               f"{account.get('followers_count', 'unknown')} followers)")
         print(f"Google Drive service account: {email}")
         print("Read-only connection check passed. Trial publishing and insights are still unverified.")

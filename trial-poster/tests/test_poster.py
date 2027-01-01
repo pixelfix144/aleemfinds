@@ -1,0 +1,143 @@
+import os
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+import poster
+
+
+NOW = datetime(2027, 1, 5, 12, tzinfo=timezone.utc)
+
+
+class FakeMeta:
+    def __init__(self, publish_fails=False):
+        self.created = []
+        self.uploaded = []
+        self.published = []
+        self.publish_fails = publish_fails
+
+    def create_trial_container(self, caption):
+        self.created.append(caption)
+        return "container-1"
+
+    def upload(self, container_id, path):
+        self.uploaded.append((container_id, path.read_bytes()))
+
+    def container_status(self, container_id):
+        return "FINISHED"
+
+    def publish(self, container_id):
+        self.published.append(container_id)
+        if self.publish_fails:
+            raise RuntimeError("network failed after publish attempt")
+        return "media-1"
+
+    def insights(self, media_id):
+        return {"views": 600, "reach": 500, "likes": 30, "comments": 4,
+                "shares": 6, "saved": 10, "reels_skip_rate": 0.3}
+
+
+def make_item(status="queued", scheduled=None):
+    return {"id": "test-1", "title": "Hook A", "drive_file_id": "drive-1",
+            "caption": "Test caption", "scheduled_at": poster.iso(scheduled or NOW),
+            "status": status}
+
+
+class PosterTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.queue = Path(self.directory.name) / "queue.json"
+        self.fake = FakeMeta()
+        self.env = patch.dict(os.environ, {
+            "POSTING_ENABLED": "true", "INSTAGRAM_USER_ID": "123",
+            "ACCESS_TOKEN": "fake", "GOOGLE_DRIVE_CREDENTIALS_BASE64": "fake"})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    @staticmethod
+    def download(file_id, destination):
+        destination.write_bytes(b"fake video")
+
+    def test_due_trial_is_uploaded_and_published_once(self):
+        poster.save_queue([make_item()], self.queue)
+        poster.run(self.queue, self.fake, self.download, lambda: NOW)
+        item = poster.load_queue(self.queue)[0]
+        self.assertEqual((item["status"], item["media_id"]), ("trial", "media-1"))
+        self.assertEqual(self.fake.uploaded, [("container-1", b"fake video")])
+        poster.run(self.queue, self.fake, self.download, lambda: NOW)
+        self.assertEqual(self.fake.published, ["container-1"])
+
+    def test_future_item_waits_and_posting_defaults_off(self):
+        poster.save_queue([make_item(scheduled=NOW + timedelta(hours=1))], self.queue)
+        poster.run(self.queue, self.fake, self.download, lambda: NOW)
+        self.assertFalse(self.fake.created)
+        with patch.dict(os.environ, {"POSTING_ENABLED": "false"}):
+            with self.assertRaisesRegex(RuntimeError, "disabled"):
+                poster.run(self.queue, self.fake, self.download, lambda: NOW)
+
+    def test_uncertain_publish_is_never_retried(self):
+        self.fake.publish_fails = True
+        poster.save_queue([make_item()], self.queue)
+        with self.assertRaisesRegex(RuntimeError, "network failed"):
+            poster.run(self.queue, self.fake, self.download, lambda: NOW)
+        self.assertEqual(poster.load_queue(self.queue)[0]["status"], "publishing")
+        poster.run(self.queue, self.fake, self.download, lambda: NOW)
+        self.assertEqual(self.fake.published, ["container-1"])
+
+    def test_metrics_wait_and_review(self):
+        item = make_item("trial")
+        item.update({"media_id": "media-1", "published_at": poster.iso(NOW)})
+        poster.save_queue([item], self.queue)
+        poster.run(self.queue, self.fake, self.download, lambda: NOW + timedelta(hours=23))
+        self.assertNotIn("metrics", poster.load_queue(self.queue)[0])
+        poster.run(self.queue, self.fake, self.download, lambda: NOW + timedelta(hours=49))
+        reviewed = poster.load_queue(self.queue)[0]
+        self.assertEqual(reviewed["status"], "review_ready")
+        self.assertEqual(reviewed["recommendation"], "needs_human_review")
+        self.assertEqual(reviewed["metrics"]["views"], 600)
+
+    def test_naive_schedule_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "timezone"):
+            poster.parse_time("2027-01-05T12:00:00")
+
+    def test_report_does_not_change_without_new_data(self):
+        path = Path(self.directory.name) / "review.md"
+        poster.report([make_item()], path)
+        first = path.read_bytes()
+        poster.report([make_item()], path)
+        self.assertEqual(first, path.read_bytes())
+
+    def test_meta_request_contains_manual_trial_parameters(self):
+        class Response:
+            ok = True
+            status_code = 200
+
+            @staticmethod
+            def json():
+                return {"id": "container-1"}
+
+        class Session:
+            def __init__(self):
+                self.call = None
+
+            def request(self, method, url, **kwargs):
+                self.call = (method, url, kwargs)
+                return Response()
+
+        session = Session()
+        meta = poster.MetaClient("123", "secret", session)
+        self.assertEqual(meta.create_trial_container("Caption"), "container-1")
+        method, url, kwargs = session.call
+        self.assertEqual(method, "POST")
+        self.assertTrue(url.endswith("/123/media"))
+        self.assertEqual(kwargs["data"]["media_type"], "REELS")
+        self.assertEqual(kwargs["data"]["upload_type"], "resumable")
+        self.assertEqual(kwargs["data"]["trial_params"], '{"graduation_strategy": "MANUAL"}')
+
+
+if __name__ == "__main__":
+    unittest.main()
+

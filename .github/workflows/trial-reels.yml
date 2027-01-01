@@ -1,0 +1,44 @@
+name: Trial Reel machine
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trial-reel-machine
+  cancel-in-progress: false
+
+jobs:
+  post_and_review:
+    if: vars.POSTING_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: trial-poster/requirements.txt
+      - run: pip install -r trial-poster/requirements.txt
+      - name: Publish due trial and gather insights
+        env:
+          POSTING_ENABLED: ${{ vars.POSTING_ENABLED }}
+          INSTAGRAM_USER_ID: ${{ secrets.INSTAGRAM_USER_ID }}
+          ACCESS_TOKEN: ${{ secrets.ACCESS_TOKEN }}
+          GOOGLE_DRIVE_CREDENTIALS_BASE64: ${{ secrets.GOOGLE_DRIVE_CREDENTIALS_BASE64 }}
+          QUEUE_DRIVE_FILE_ID: ${{ secrets.QUEUE_DRIVE_FILE_ID }}
+          REPORT_DRIVE_FILE_ID: ${{ secrets.REPORT_DRIVE_FILE_ID }}
+        run: python trial-poster/poster.py run
+      - name: Refresh review report
+        if: always()
+        env:
+          GOOGLE_DRIVE_CREDENTIALS_BASE64: ${{ secrets.GOOGLE_DRIVE_CREDENTIALS_BASE64 }}
+          QUEUE_DRIVE_FILE_ID: ${{ secrets.QUEUE_DRIVE_FILE_ID }}
+          REPORT_DRIVE_FILE_ID: ${{ secrets.REPORT_DRIVE_FILE_ID }}
+        run: python trial-poster/poster.py report
+

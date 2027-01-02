@@ -1,12 +1,12 @@
 # Trial Reel posting machine
 
-This project queues finished videos from Google Drive, publishes them as Instagram **Trial Reels**, checks insights, and produces a review report. Graduation is set to `MANUAL`: you choose which trial to share with everyone in Instagram. It never automatically publishes to your main feed.
+This project queues finished videos from Google Drive and requests Instagram **Trial Reels** through Meta's API. The 2 January 2027 Freezer Test V1 appeared on the owner's main page despite the API request. Publishing is paused until that discrepancy is resolved in Instagram. An API success response is not proof that the Reel remained a Trial Reel.
 
 ## What runs
 
 - `poster.py enqueue` adds a Drive video ID, caption, and exact posting time to a **private queue file in Google Drive**.
-- GitHub Actions checks the queue every 15 minutes. Scheduled runs can be delayed by GitHub, so this is not a precise-to-the-minute scheduler.
-- One due video per run is downloaded privately from Google Drive and uploaded to Meta through its resumable upload endpoint. The Drive file does not need a public URL.
+- GitHub Actions requests a queue check every 15 minutes. Scheduled runs can be delayed or dropped by GitHub, so this is not a precise-to-the-minute scheduler. Publishing requires both repository variables `POSTING_ENABLED=true` and `TRIAL_POSTING_VERIFIED=true`; the latter is unset during investigation.
+- At most one due video per run is downloaded privately from Google Drive and uploaded to Meta through its resumable upload endpoint. After publishing, its status is `published_unverified` and the next upload is blocked until the published Reel is confirmed as a Trial Reel in Instagram.
 - Before each run, the workflow checks that its token resolves to **@akeemreps**. It stops if the connected Instagram account differs.
 - After 24 hours, the job requests Reel insights. After 48 hours, it writes a review recommendation to a **private report file in Google Drive**. Metrics can lag by up to 48 hours, so the report is refreshed daily for up to seven days.
 - After five measured trials, the audit compares interaction rate with your own median. Before that it asks for human review. It never graduates a Reel automatically.

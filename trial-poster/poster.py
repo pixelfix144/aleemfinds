@@ -131,10 +131,13 @@ class MetaClient:
                                f" (code {error.get('code', 'unknown')})")
         return data
 
-    def create_trial_container(self, caption):
-        return self._request("POST", f"{self.base}/{self.user_id}/media", data={
-            "media_type": "REELS", "upload_type": "resumable", "caption": caption,
-            "trial_params": json.dumps({"graduation_strategy": "MANUAL"}),
+    def create_trial_container(self, caption, video_url):
+        if not video_url.startswith("https://"):
+            raise ValueError("Trial Reel requires a direct HTTPS video URL")
+        return self._request("POST", f"{self.base}/{self.user_id}/media", json={
+            "media_type": "REELS", "video_url": video_url, "caption": caption,
+            "share_to_feed": False,
+            "trial_params": {"graduation_strategy": "MANUAL"},
         })["id"]
 
     def upload(self, container_id, video_path):
@@ -268,16 +271,18 @@ def make_audit(item, peers):
 def advance_publish(item, items, meta, queue_path=QUEUE, downloader=download_drive, clock=now_utc):
     state = item["status"]
     if state in ("queued", "container_created"):
-        with tempfile.TemporaryDirectory(prefix="trial-reel-") as directory:
-            video = Path(directory) / "reel.mp4"
-            downloader(item["drive_file_id"], video)
-            if state == "queued":
-                item["container_id"] = meta.create_trial_container(item["caption"])
-                item["status"] = "container_created"
+        if state == "queued":
+            video_url = item.get("video_url", "")
+            if not video_url.startswith("https://"):
+                item["status"] = "blocked_video_url"
+                item["error"] = "Standard Trial upload needs a direct HTTPS video URL; Drive links are not sufficient"
                 save_queue(items, queue_path)
-            meta.upload(item["container_id"], video)
-            item["status"] = "processing"
+                return
+            item["container_id"] = meta.create_trial_container(item["caption"], video_url)
+            item["status"] = "container_created"
             save_queue(items, queue_path)
+        item["status"] = "processing"
+        save_queue(items, queue_path)
     if item["status"] == "processing":
         for _ in range(20):
             status = meta.container_status(item["container_id"])
@@ -380,6 +385,7 @@ def main():
     add = sub.add_parser("enqueue", help="Queue a Google Drive video as a manual-graduation Trial Reel")
     add.add_argument("--title", required=True)
     add.add_argument("--drive-file-id", required=True)
+    add.add_argument("--video-url", help="Direct HTTPS MP4 URL reachable by Meta at posting time")
     add.add_argument("--caption", required=True)
     add.add_argument("--at", required=True, help="ISO 8601 date and time with timezone")
     add.add_argument("--duration-seconds", type=float, help="Video duration for watch-time review")
@@ -404,6 +410,10 @@ def main():
         item = {"id": str(uuid.uuid4()), "title": args.title.strip(),
                 "drive_file_id": args.drive_file_id.strip(), "caption": args.caption.strip(),
                 "scheduled_at": iso(parse_time(args.at)), "status": "queued"}
+        if args.video_url:
+            if not args.video_url.startswith("https://"):
+                parser.error("Video URL must be HTTPS")
+            item["video_url"] = args.video_url
         if args.duration_seconds is not None:
             item["duration_seconds"] = args.duration_seconds
         items.append(item)

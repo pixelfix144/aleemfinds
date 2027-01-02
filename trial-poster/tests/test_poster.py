@@ -89,6 +89,16 @@ class PosterTest(unittest.TestCase):
         self.assertEqual(poster.load_queue(self.queue)[0]["status"], "blocked_video_url")
         self.assertFalse(self.fake.created)
 
+    def test_verified_trial_with_visible_likes_blocks_next_post(self):
+        first = make_item("trial")
+        first.update({"trial_verified_at": poster.iso(NOW), "hide_like_count": True,
+                      "likes_hidden": False, "media_id": "media-1", "published_at": poster.iso(NOW)})
+        second = {**make_item(), "id": "test-2"}
+        poster.save_queue([first, second], self.queue)
+        poster.run(self.queue, self.fake, self.download, lambda: NOW)
+        self.assertFalse(self.fake.created)
+        self.assertEqual(poster.load_queue(self.queue)[1]["status"], "queued")
+
     def test_future_item_waits_and_posting_defaults_off(self):
         poster.save_queue([make_item(scheduled=NOW + timedelta(hours=1))], self.queue)
         poster.run(self.queue, self.fake, self.download, lambda: NOW)

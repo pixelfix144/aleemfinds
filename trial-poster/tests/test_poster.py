@@ -18,8 +18,8 @@ class FakeMeta:
         self.published = []
         self.publish_fails = publish_fails
 
-    def create_trial_container(self, caption):
-        self.created.append(caption)
+    def create_trial_container(self, caption, video_url):
+        self.created.append((caption, video_url))
         return "container-1"
 
     def upload(self, container_id, path):
@@ -44,6 +44,7 @@ class FakeMeta:
 
 def make_item(status="queued", scheduled=None):
     return {"id": "test-1", "title": "Hook A", "drive_file_id": "drive-1",
+            "video_url": "https://media.example.test/reel.mp4",
             "caption": "Test caption", "scheduled_at": poster.iso(scheduled or NOW),
             "status": status}
 
@@ -69,7 +70,7 @@ class PosterTest(unittest.TestCase):
         poster.run(self.queue, self.fake, self.download, lambda: NOW)
         item = poster.load_queue(self.queue)[0]
         self.assertEqual((item["status"], item["media_id"]), ("published_unverified", "media-1"))
-        self.assertEqual(self.fake.uploaded, [("container-1", b"fake video")])
+        self.assertEqual(self.fake.created, [("Test caption", "https://media.example.test/reel.mp4")])
         poster.run(self.queue, self.fake, self.download, lambda: NOW)
         self.assertEqual(self.fake.published, ["container-1"])
 
@@ -79,6 +80,14 @@ class PosterTest(unittest.TestCase):
         poster.run(self.queue, self.fake, self.download, lambda: NOW)
         self.assertEqual(self.fake.published, ["container-1"])
         self.assertEqual(poster.load_queue(self.queue)[1]["status"], "queued")
+
+    def test_drive_only_item_is_blocked_before_meta_publish(self):
+        item = make_item()
+        item.pop("video_url")
+        poster.save_queue([item], self.queue)
+        poster.run(self.queue, self.fake, self.download, lambda: NOW)
+        self.assertEqual(poster.load_queue(self.queue)[0]["status"], "blocked_video_url")
+        self.assertFalse(self.fake.created)
 
     def test_future_item_waits_and_posting_defaults_off(self):
         poster.save_queue([make_item(scheduled=NOW + timedelta(hours=1))], self.queue)
@@ -147,13 +156,14 @@ class PosterTest(unittest.TestCase):
 
         session = Session()
         meta = poster.MetaClient("123", "secret", session)
-        self.assertEqual(meta.create_trial_container("Caption"), "container-1")
+        self.assertEqual(meta.create_trial_container("Caption", "https://media.example.test/reel.mp4"), "container-1")
         method, url, kwargs = session.call
         self.assertEqual(method, "POST")
         self.assertTrue(url.endswith("/123/media"))
-        self.assertEqual(kwargs["data"]["media_type"], "REELS")
-        self.assertEqual(kwargs["data"]["upload_type"], "resumable")
-        self.assertEqual(kwargs["data"]["trial_params"], '{"graduation_strategy": "MANUAL"}')
+        self.assertEqual(kwargs["json"]["media_type"], "REELS")
+        self.assertEqual(kwargs["json"]["video_url"], "https://media.example.test/reel.mp4")
+        self.assertFalse(kwargs["json"]["share_to_feed"])
+        self.assertEqual(kwargs["json"]["trial_params"], {"graduation_strategy": "MANUAL"})
 
 
 if __name__ == "__main__":

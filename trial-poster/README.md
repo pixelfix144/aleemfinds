@@ -6,7 +6,7 @@ This project queues finished videos from Google Drive and requests Instagram **T
 
 - `poster.py enqueue` adds a Drive video ID, caption, and exact posting time to a **private queue file in Google Drive**.
 - GitHub Actions requests a queue check every 15 minutes. Scheduled runs can be delayed or dropped by GitHub, so this is not a precise-to-the-minute scheduler. Publishing requires both repository variables `POSTING_ENABLED=true` and `TRIAL_POSTING_VERIFIED=true`; the latter is unset during investigation.
-- At most one due video per run is downloaded privately from Google Drive and uploaded to Meta through its resumable upload endpoint. After publishing, its status is `published_unverified` and the next upload is blocked until the published Reel is confirmed as a Trial Reel in Instagram.
+- At most one due video per run is published. The January 2 attempt combined `trial_params` with a resumable upload. Meta's documented standard Reel container includes `trial_params`, while its resumable example omits it. The poster now requires a direct HTTPS `video_url` and uses the documented standard container request. A Drive-only queue item is blocked before any Meta publish call. Temporary public media hosting is still required before another test can run. After publishing, status is `published_unverified` and the next upload is blocked until the Reel is confirmed as a Trial Reel in Instagram.
 - Before each run, the workflow checks that its token resolves to **@akeemreps**. It stops if the connected Instagram account differs.
 - After 24 hours, the job requests Reel insights. After 48 hours, it writes a review recommendation to a **private report file in Google Drive**. Metrics can lag by up to 48 hours, so the report is refreshed daily for up to seven days.
 - After five measured trials, the audit compares interaction rate with your own median. Before that it asks for human review. It never graduates a Reel automatically.
@@ -37,10 +37,10 @@ Run `python poster.py doctor` with `INSTAGRAM_USER_ID` and `ACCESS_TOKEN` suppli
 Use a timestamp with an explicit timezone. For example:
 
 ```powershell
-python poster.py enqueue --title "Travel iron hook A" --drive-file-id "YOUR_DRIVE_FILE_ID" --caption "Your caption here" --at "2027-01-05T15:00:00-05:00" --duration-seconds 25
+python poster.py enqueue --title "Travel iron hook A" --drive-file-id "YOUR_DRIVE_FILE_ID" --video-url "https://temporary-media.example/reel.mp4" --caption "Your caption here" --at "2027-01-05T15:00:00-05:00" --duration-seconds 25
 ```
 
-Set `QUEUE_DRIVE_FILE_ID` and Google Application Default Credentials locally before enqueueing. The command updates the private Drive queue; do not commit the local queue. The scheduled workflow will pick up the item when due. The report is stored in the private Drive state folder.
+Set `QUEUE_DRIVE_FILE_ID` and Google Application Default Credentials locally before enqueueing. The command updates the private Drive queue; do not commit the local queue. The `video_url` must return the MP4 bytes directly to Meta at posting time. A normal Drive sharing URL does not meet that requirement. The scheduled workflow will pick up an item only after publishing is re-enabled. The report is stored in the private Drive state folder.
 
 If a run stops while publishing, the job will **not** retry automatically because that could make a duplicate post. Check Instagram first. If it was published, record the verified media ID with `python poster.py reconcile --id QUEUE_ID --media-id INSTAGRAM_MEDIA_ID`; if it was not, inspect the failed run before manually resetting the item.
 

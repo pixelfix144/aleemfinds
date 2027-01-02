@@ -43,7 +43,7 @@ jobs:
         run: python trial-poster/poster.py doctor
 
   post_and_review:
-    if: vars.POSTING_ENABLED == 'true' && (github.event_name == 'schedule' || inputs.process_queue == true)
+    if: vars.POSTING_ENABLED == 'true' && vars.TRIAL_POSTING_VERIFIED == 'true' && (github.event_name == 'schedule' || inputs.process_queue == true)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

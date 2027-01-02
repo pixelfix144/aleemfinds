@@ -295,7 +295,7 @@ def advance_publish(item, items, meta, queue_path=QUEUE, downloader=download_dri
         save_queue(items, queue_path)
         item["media_id"] = meta.publish(item["container_id"])
         item["published_at"] = iso(clock())
-        item["status"] = "trial"
+        item["status"] = "published_unverified"
         save_queue(items, queue_path)
 
 
@@ -323,7 +323,7 @@ def run(queue_path=QUEUE, meta=None, downloader=download_drive, clock=now_utc):
     if actual != expected:
         raise RuntimeError(f"Instagram account mismatch: expected @{expected}, got @{actual or 'unknown'}")
     for item in items:
-        if item["status"] in ("trial", "review_ready"):
+        if item["status"] in ("trial", "review_ready") and item.get("trial_verified_at"):
             try:
                 collect_insights(item, items, meta, queue_path, clock)
                 if item.pop("last_insights_error", None):
@@ -332,9 +332,10 @@ def run(queue_path=QUEUE, meta=None, downloader=download_drive, clock=now_utc):
                 item["last_insights_error"] = str(exc)
                 save_queue(items, queue_path)
                 print(f"{item['id']}: insights unavailable; will retry later.")
-    uncertain = next((i for i in items if i["status"] == "publishing"), None)
+    uncertain = next((i for i in items if i["status"] in ("publishing", "published_unverified")
+                      or (i["status"] in ("trial", "review_ready") and not i.get("trial_verified_at"))), None)
     if uncertain:
-        print(f"{uncertain['id']}: publishing outcome needs manual reconciliation; no new post started.")
+        print(f"{uncertain['id']}: Instagram Trial status needs confirmation; no new post started.")
         return items
     active = next((i for i in items if i["status"] in ("container_created", "processing")), None)
     if active is None:
@@ -349,13 +350,13 @@ def run(queue_path=QUEUE, meta=None, downloader=download_drive, clock=now_utc):
 
 
 def report(items, path=REPORT):
-    lines = ["# Trial Reel review", "",
-             "Trial Reels stay off your main feed until you share them in Instagram.", ""]
+    lines = ["# Reel review", "",
+             "API publishing does not confirm Trial status. Verify each Reel in Instagram before continuing.", ""]
     for item in items:
         lines.extend([f"## {item['title']} ({item['status']})", "",
                       f"- ID: `{item['id']}`", f"- Scheduled: {item['scheduled_at']}"])
         if item.get("published_at"):
-            lines.append(f"- Published as trial: {item['published_at']}")
+            lines.append(f"- Published: {item['published_at']} (Trial status requires confirmation)")
         if item.get("media_id"):
             lines.append(f"- Instagram media ID: `{item['media_id']}`")
         if item.get("metrics"):
@@ -388,8 +389,10 @@ def main():
     reconcile = sub.add_parser("reconcile", help="Record a verified Instagram media ID after an interrupted publish")
     reconcile.add_argument("--id", required=True)
     reconcile.add_argument("--media-id", required=True)
+    verify = sub.add_parser("verify-trial", help="Confirm in Instagram that a published Reel is a Trial Reel")
+    verify.add_argument("--id", required=True)
     args = parser.parse_args()
-    if args.command in ("enqueue", "reconcile") and not os.getenv("QUEUE_DRIVE_FILE_ID"):
+    if args.command in ("enqueue", "reconcile", "verify-trial") and not os.getenv("QUEUE_DRIVE_FILE_ID"):
         parser.error("Set QUEUE_DRIVE_FILE_ID to update the private Drive queue")
     target = queue_target()
     items = load_queue(target)
@@ -429,6 +432,13 @@ def main():
             parser.error("ID must identify a publishing item")
         item["media_id"] = args.media_id
         item["published_at"] = iso(now_utc())
+        item["status"] = "published_unverified"
+        save_queue(items, target)
+    elif args.command == "verify-trial":
+        item = next((x for x in items if x["id"] == args.id), None)
+        if not item or item["status"] not in ("published_unverified", "trial", "review_ready"):
+            parser.error("ID must identify a published Reel")
+        item["trial_verified_at"] = iso(now_utc())
         item["status"] = "trial"
         save_queue(items, target)
     if args.command != "doctor":
@@ -440,4 +450,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 

@@ -193,6 +193,10 @@ class MetaClient:
         return self._request("GET", f"{self.base}/{self.user_id}",
                              params={"fields": "username,followers_count"})
 
+    def media_info(self, media_id):
+        return self._request("GET", f"{self.base}/{media_id}",
+                             params={"fields": "permalink,media_product_type"})
+
 
 def download_drive(file_id, destination):
     import google.auth
@@ -338,7 +342,9 @@ def run(queue_path=QUEUE, meta=None, downloader=download_drive, clock=now_utc):
                 save_queue(items, queue_path)
                 print(f"{item['id']}: insights unavailable; will retry later.")
     uncertain = next((i for i in items if i["status"] in ("publishing", "published_unverified")
-                      or (i["status"] in ("trial", "review_ready") and not i.get("trial_verified_at"))), None)
+                      or (i["status"] in ("trial", "review_ready") and
+                          (not i.get("trial_verified_at") or
+                           (i.get("hide_like_count") and not i.get("likes_hidden"))))), None)
     if uncertain:
         print(f"{uncertain['id']}: Instagram Trial status needs confirmation; no new post started.")
         return items
@@ -436,6 +442,11 @@ def main():
               f"{account.get('followers_count', 'unknown')} followers)")
         print(f"Google Drive service account: {email}")
         print("Read-only connection check passed. Trial publishing and insights are still unverified.")
+        for item in items:
+            if item.get("media_id") and item.get("status") in ("published_unverified", "trial"):
+                info = MetaClient().media_info(item["media_id"])
+                print(f"Media {item['id']}: {info.get('permalink', 'permalink unavailable')} "
+                      f"({info.get('media_product_type', 'type unavailable')})")
     elif args.command == "reconcile":
         item = next((x for x in items if x["id"] == args.id), None)
         if not item or item["status"] != "publishing":

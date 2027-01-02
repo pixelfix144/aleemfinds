@@ -68,10 +68,17 @@ class PosterTest(unittest.TestCase):
         poster.save_queue([make_item()], self.queue)
         poster.run(self.queue, self.fake, self.download, lambda: NOW)
         item = poster.load_queue(self.queue)[0]
-        self.assertEqual((item["status"], item["media_id"]), ("trial", "media-1"))
+        self.assertEqual((item["status"], item["media_id"]), ("published_unverified", "media-1"))
         self.assertEqual(self.fake.uploaded, [("container-1", b"fake video")])
         poster.run(self.queue, self.fake, self.download, lambda: NOW)
         self.assertEqual(self.fake.published, ["container-1"])
+
+    def test_unverified_publish_blocks_next_due_reel(self):
+        poster.save_queue([make_item(), {**make_item(), "id": "test-2"}], self.queue)
+        poster.run(self.queue, self.fake, self.download, lambda: NOW)
+        poster.run(self.queue, self.fake, self.download, lambda: NOW)
+        self.assertEqual(self.fake.published, ["container-1"])
+        self.assertEqual(poster.load_queue(self.queue)[1]["status"], "queued")
 
     def test_future_item_waits_and_posting_defaults_off(self):
         poster.save_queue([make_item(scheduled=NOW + timedelta(hours=1))], self.queue)
@@ -99,7 +106,8 @@ class PosterTest(unittest.TestCase):
 
     def test_metrics_wait_and_review(self):
         item = make_item("trial")
-        item.update({"media_id": "media-1", "published_at": poster.iso(NOW)})
+        item.update({"media_id": "media-1", "published_at": poster.iso(NOW),
+                     "trial_verified_at": poster.iso(NOW)})
         poster.save_queue([item], self.queue)
         poster.run(self.queue, self.fake, self.download, lambda: NOW + timedelta(hours=23))
         self.assertNotIn("metrics", poster.load_queue(self.queue)[0])

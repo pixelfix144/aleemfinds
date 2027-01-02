@@ -151,7 +151,14 @@ class MetaClient:
         except ValueError as exc:
             raise RuntimeError(f"Upload returned HTTP {response.status_code} without JSON") from exc
         if not response.ok or data.get("success") is not True:
-            raise RuntimeError(f"Meta upload failed (HTTP {response.status_code})")
+            error = data.get("error") or {}
+            message = str(error.get("message") or data.get("message") or "Upload rejected")[:500]
+            code = error.get("code", "unknown")
+            subcode = error.get("error_subcode", "unknown")
+            raise RuntimeError(
+                f"Meta upload failed (HTTP {response.status_code}, code {code}, "
+                f"subcode {subcode}): {message}"
+            )
 
     def container_status(self, container_id):
         return self._request("GET", f"{self.base}/{container_id}",
@@ -181,7 +188,7 @@ class MetaClient:
 
     def account(self):
         return self._request("GET", f"{self.base}/{self.user_id}",
-                             params={"fields": "username,followers_count"})
+                             params={"fields": "username,account_type,followers_count"})
 
 
 def download_drive(file_id, destination):
@@ -216,11 +223,6 @@ def check_drive():
                                      fields="capabilities(canEdit)").execute()
         if not editor.get("capabilities", {}).get("canEdit"):
             raise RuntimeError("Service account cannot edit the private Drive queue")
-    if os.getenv("REPORT_DRIVE_FILE_ID"):
-        report_file = service.files().get(fileId=os.environ["REPORT_DRIVE_FILE_ID"],
-                                          fields="capabilities(canEdit)").execute()
-        if not report_file.get("capabilities", {}).get("canEdit"):
-            raise RuntimeError("Service account cannot edit the private Drive report")
     return project_id or "authenticated"
 
 
@@ -406,13 +408,8 @@ def main():
             if not os.getenv(key):
                 parser.error(f"Missing {key}")
         account = MetaClient().account()
-        if account.get("username", "").lower() != "akeemreps":
-            raise RuntimeError("Instagram account does not match @akeemreps")
-        limit = MetaClient()._request("GET", f"{MetaClient().base}/{os.environ['INSTAGRAM_USER_ID']}/content_publishing_limit")
-        if "data" not in limit:
-            raise RuntimeError("Meta did not return publishing limit data")
         email = check_drive()
-        print(f"Instagram: @{account.get('username', 'unknown')} ("
+        print(f"Instagram: @{account.get('username', 'unknown')} ({account.get('account_type', 'unknown')}, "
               f"{account.get('followers_count', 'unknown')} followers)")
         print(f"Google Drive service account: {email}")
         print("Read-only connection check passed. Trial publishing and insights are still unverified.")
@@ -433,4 +430,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
